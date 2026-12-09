@@ -104,7 +104,14 @@ def _read_id3(tags, info: TagInfo) -> None:
     info.album = _first(g("TALB"))
     info.composer = _first(g("TCOM"))
     info.genre = _first(g("TCON"))
-    info.year = _year(g("TDRC")) or _year(g("TYER")) or _year(g("TDRL"))
+    info.year = (_year(g("TDRC")) or _year(g("TYER")) or _year(g("TDOR")) or _year(g("TORY"))
+                 or _year(g("TDRL")))
+    if not info.year:
+        for frame in tags.getall("TXXX"):
+            if frame.desc.lower().replace(" ", "") in ("originalyear", "originaldate", "year", "date"):
+                info.year = _year(frame)
+                if info.year:
+                    break
     info.track, info.tracktotal = _pair(g("TRCK"))
     info.disc, info.disctotal = _pair(g("TPOS"))
     info.compilation = _truthy(g("TCMP"))
@@ -137,7 +144,7 @@ def _read_asf(tags, info: TagInfo) -> None:
     info.album = _first(g("WM/AlbumTitle"))
     info.composer = _first(g("WM/Composer"))
     info.genre = _first(g("WM/Genre"))
-    info.year = _year(g("WM/Year"))
+    info.year = _year(g("WM/Year")) or _year(g("WM/OriginalReleaseYear")) or _year(g("WM/OriginalReleaseTime"))
     info.track = _int(g("WM/TrackNumber")) if g("WM/TrackNumber") else _int(g("WM/Track"))
     info.disc, info.disctotal = _pair(g("WM/PartOfSet"))
     info.compilation = _truthy(g("WM/IsCompilation"))
@@ -153,7 +160,8 @@ def _read_vorbis_like(tags, info: TagInfo) -> None:
     info.album = _first(g("album"))
     info.composer = _first(g("composer"))
     info.genre = _first(g("genre"))
-    info.year = _year(g("date") or g("year"))
+    info.year = (_year(g("date") or g("year")) or _year(g("originaldate"))
+                 or _year(g("originalyear")))
     info.track, info.tracktotal = _pair(g("tracknumber") or g("track"))
     info.tracktotal = info.tracktotal or _int(g("tracktotal") or g("totaltracks"))
     info.disc, info.disctotal = _pair(g("discnumber") or g("disc"))

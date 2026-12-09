@@ -137,3 +137,47 @@ def test_tags_only_mode(tmp_path):
     assert read_tags(f).artist == "Paul Kuhn"
     undo(run, j)
     assert read_tags(f).artist == "" and f.exists()
+
+
+def test_year_sources_and_musicbrainz_matching(tmp_path):
+    from tonarchiv import online
+    p = plan_of([T("Pop/Thriller (1982)/01.mp3", artist="Michael Jackson", title="Wanna Be",
+                   album="Thriller", track=1),
+                 T("Pop/x/02.mp3", artist="Abba", title="SOS", album="Abba Gold (1992)", track=2)])
+    assert p["Pop/Thriller (1982)/01.mp3"].meta.year == 1982
+    assert p["Pop/x/02.mp3"].meta.album == "Abba Gold" and p["Pop/x/02.mp3"].meta.year == 1992
+    data = {"release-groups": [
+        {"score": "100", "title": "Hangin' Tough", "first-release-date": "1988-09-06",
+         "artist-credit": [{"artist": {"name": "New Kids on the Block"}}]},
+        {"score": "95", "title": "Hangin' Tough", "first-release-date": "1990",
+         "artist-credit": [{"name": "New Kids on the Block"}]},
+        {"score": "90", "title": "Hangin Tough Live", "first-release-date": "1987",
+         "artist-credit": [{"name": "New Kids on the Block"}]},
+        {"score": "99", "title": "Hangin' Tough", "first-release-date": "1970",
+         "artist-credit": [{"name": "Somebody Else"}]}]}
+    assert online.best_year(data, "New Kids On The Block", "Hangin' Tough") == 1988
+    assert online.best_year({"release-groups": []}, "X", "Y") == 0
+    # Jahre aus dem Online-Abgleich fließen in Ordner und Tags
+    tracks = [T(f"Pop/NKOTB/{i}.mp3", artist="New Kids On The Block", title=f"T{i}",
+                album="Hangin' Tough", track=i) for i in (1, 2, 3)]
+    s = Settings()
+    plan = make_plan(tracks, s, "/z")
+    reqs = online.album_requests(plan)
+    assert reqs == [("New Kids On The Block", "Hangin' Tough", False)]
+    years = {online.key(*reqs[0][:2]): 1988}
+    it = make_plan(tracks, s, "/z", years).items[0]
+    assert it.dest == Path("/z/Pop/New Kids On The Block/Hangin' Tough (1988)/01 - T1.mp3")
+    assert it.tag_changes["year"] == 1988 and "Jahr von MusicBrainz" in it.rules
+    # Zwischenspeicher
+    mb = online.MusicBrainz(tmp_path / "mb.db")
+    mb._store("New Kids On The Block", "Hangin' Tough", 1988)
+    assert online.known_years(mb, plan) == years
+
+
+def test_source_is_category():
+    s = Settings(source="/q/Filmmusik", source_is_category=True)
+    tracks = [T(f"Cars 2 (Soundtrack)/{i:02d}.mp3", artist="Michael Giacchino", title=f"T{i}",
+                album="Cars 2 (Soundtrack)", track=i, year=2011) for i in (1, 2, 3)]
+    it = make_plan(tracks, s, "/z").items[0]
+    assert it.category == "Filmmusik"
+    assert it.dest == Path("/z/Filmmusik/Michael Giacchino/Cars 2 (Soundtrack) (2011)/01 - T1.mp3")
