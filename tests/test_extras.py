@@ -72,3 +72,19 @@ def test_companions_move_and_undo(tmp_path):
     assert (src / "Geistlich" / "Hymnen" / "folder.jpg").read_bytes() == b"cover"
     assert (src / "Geistlich" / "Hymnen" / "Scans" / "booklet.pdf").exists()
     assert not any(p.is_file() for p in target.rglob("*"))
+
+
+@needs_ffmpeg
+def test_tag_cache(tmp_path, monkeypatch):
+    import tonarchiv.scanner as sc
+    from tonarchiv.tags import write_tags
+    src = tmp_path / "M"
+    p = make_audio(src / "A" / "x.mp3", "mp3", title="Eins", artist="X")
+    db = tmp_path / "c.db"
+    assert scan(src, cache=db).tracks[0].tags.title == "Eins"
+    calls = []
+    real = sc.read_tags
+    monkeypatch.setattr(sc, "read_tags", lambda q: calls.append(q) or real(q))
+    assert scan(src, cache=db).tracks[0].tags.title == "Eins" and calls == []   # aus Cache
+    write_tags(p, {"title": "Zwei"})
+    assert scan(src, cache=db).tracks[0].tags.title == "Zwei" and len(calls) == 1
