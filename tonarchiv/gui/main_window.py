@@ -350,7 +350,8 @@ class MainWindow(QMainWindow):
         self.settings.source, self.settings.target = str(src), str(dst)
         self.settings.save()
         self.busy(True, "Lese Dateien …")
-        self.run_in_thread(scan, self.on_scanned, src, exclude=[dst], cancel=self.cancel)
+        self.run_in_thread(scan, self.on_scanned, src, exclude=[dst], cancel=self.cancel,
+                           cache=app_dir() / "tags-zwischenspeicher.db")
 
     def on_scanned(self, result: ScanResult):
         if self.cancel.is_set():
