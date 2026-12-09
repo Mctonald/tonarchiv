@@ -70,6 +70,7 @@ class PlanItem:
     multi_disc: bool = False
     rules: list = field(default_factory=list)    # Namen der angewendeten Regeln
     dup_of: "PlanItem | None" = None
+    min_parts: int = 3      # ab dieser Pfadtiefe gibt es einen Album-/Interpretenordner
 
     @property
     def changed_path(self) -> bool:
@@ -104,7 +105,7 @@ class Plan:
 
 # ------------------------------------------------------------------ Schritt 1: Rohdaten
 
-def raw_meta(t: Track) -> Meta:
+def raw_meta(t: Track, min_parts: int = 3) -> Meta:
     tg = t.tags
     m = Meta()
     m.title = parse.clean(tg.title)
@@ -116,6 +117,18 @@ def raw_meta(t: Track) -> Meta:
     m.genre = parse.clean(tg.genre)
     m.year, m.track, m.tracktotal = tg.year, tg.track, tg.tracktotal
     album, disc = parse.split_disc(tg.album)
+    y = parse.year_from_name(album)
+    if y:
+        album = parse.strip_year(album)          # "Thriller (1982)" -> "Thriller"
+        if not m.year:
+            m.year = y
+            m.inferred.add("year")
+    if not m.year and album and len(t.rel.parts) >= min_parts:
+        folder = t.rel.parent.name
+        fy = parse.year_from_name(folder)
+        if fy and parse.norm_key(album) in parse.norm_key(parse.strip_year(folder)):
+            m.year = fy
+            m.inferred.add("year")
     m.album = album
     m.disc = tg.disc or disc
     return m
@@ -129,7 +142,7 @@ def _fill_value(item: PlanItem, field_name: str, source: str):
         g = parse.guess_from_filename(t.src.stem)
         return getattr(g, field_name, "") if hasattr(g, field_name) else ""
     if source == "folder":
-        folder = t.rel.parent.name if len(t.rel.parts) > 2 else ""
+        folder = t.rel.parent.name if len(t.rel.parts) >= item.min_parts else ""
         if not folder:
             return ""
         g = parse.guess_from_folder(folder)
@@ -460,15 +473,25 @@ def apply_placement_rules(item: PlanItem, rule_list: list[dict], settings: Setti
 
 # ------------------------------------------------------------------ Hauptfunktion
 
-def make_plan(tracks: list[Track], settings: Settings, target: str | Path) -> Plan:
+def make_plan(tracks: list[Track], settings: Settings, target: str | Path,
+              online_years: dict | None = None) -> Plan:
     target = Path(target)
     budget = max(120, 250 - len(str(target)))
     items: list[PlanItem] = []
 
+    fixed_category = ""
+    if settings.source_is_category and settings.source:
+        name = Path(settings.source).name
+        fixed_category = settings.category_map.get(name, name)
     for t in tracks:
         cat_src = t.top_folder
-        category = settings.category_map.get(cat_src, cat_src) if cat_src else ""
-        it = PlanItem(track=t, meta=raw_meta(t), category=parse.clean(category))
+        if fixed_category:
+            category = fixed_category
+        else:
+            category = settings.category_map.get(cat_src, cat_src) if cat_src else ""
+        min_parts = 2 if fixed_category else 3
+        it = PlanItem(track=t, meta=raw_meta(t, min_parts), category=parse.clean(category),
+                      min_parts=min_parts)
         if not t.tags.readable:
             it.kind, it.status = "unsorted", UNKNOWN
             it.note = f"Datei nicht lesbar ({t.tags.error})"
@@ -489,6 +512,16 @@ def make_plan(tracks: list[Track], settings: Settings, target: str | Path) -> Pl
 
     find_duplicates(items, settings.duplicates)
     build_albums(items, settings)
+    if online_years:
+        from .online import key as album_key
+        for it in items:
+            m = it.meta
+            if m.album and not m.year and "year" not in m.edited:
+                y = online_years.get(album_key("" if m.various else (m.albumartist or m.artist),
+                                               m.album))
+                if y:
+                    m.year = y
+                    it.rules.append("Jahr von MusicBrainz")
     for it in items:
         if it.track.tags.readable:
             apply_placement_rules(it, settings.placement_rules, settings)
