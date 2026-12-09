@@ -77,15 +77,24 @@ class PlanItem:
         return self.dest is not None and \
             os.path.normcase(str(self.dest)) != os.path.normcase(str(self.track.src))
 
+    def _static(self) -> dict:
+        """Angaben, die sich während der Planung nicht ändern (einmal je Titel berechnet)."""
+        st = getattr(self, "_static_ctx", None)
+        if st is None:
+            t = self.track
+            st = {"format": t.ext.lstrip(".").upper(), "bitrate": round(t.tags.bitrate / 1000),
+                  "duration": round(t.tags.duration), "filename": t.src.name,
+                  "folder": t.rel.parent.name if len(t.rel.parts) > 1 else "",
+                  "path": t.rel.as_posix()}
+            self._static_ctx = st
+        return st
+
     def context(self, extra: dict | None = None) -> dict:
-        t, m = self.track, self.meta
+        m = self.meta
         ctx = {"category": self.category, "artist": m.artist, "albumartist": m.albumartist,
                "album": m.album, "title": m.title, "year": m.year, "track": m.track,
                "disc": m.disc, "genre": m.genre, "composer": m.composer,
-               "format": t.ext.lstrip(".").upper(), "bitrate": round(t.tags.bitrate / 1000),
-               "duration": round(t.tags.duration), "filename": t.src.name,
-               "folder": t.rel.parent.name if len(t.rel.parts) > 1 else "",
-               "path": t.rel.as_posix(), "album_size": self.album_size,
+               **self._static(), "album_size": self.album_size,
                "kind": KIND_LABEL.get(self.kind, ""), "interpret": self.interpret,
                "status": STATUS_LABEL.get(self.status, ""),
                "changes": "ja" if self.tag_changes else "nein"}

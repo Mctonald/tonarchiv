@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+from functools import lru_cache
 
 _RESERVED = {"CON", "PRN", "AUX", "NUL", *(f"COM{i}" for i in range(1, 10)),
              *(f"LPT{i}" for i in range(1, 10))}
@@ -14,6 +15,7 @@ PLACEHOLDER = re.compile(r"\{(\w+)\}")
 OPTIONAL = re.compile(r"\[([^\[\]]*)\]")
 
 
+@lru_cache(maxsize=200_000)
 def safe_component(name: str, max_len: int = MAX_COMPONENT) -> str:
     for bad, good in _REPLACE.items():
         name = name.replace(bad, good)

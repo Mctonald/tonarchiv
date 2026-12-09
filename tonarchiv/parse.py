@@ -4,6 +4,7 @@ from __future__ import annotations
 import re
 import unicodedata
 from dataclasses import dataclass
+from functools import lru_cache
 
 PLACEHOLDERS = {
     "", "unknown", "unbekannt", "unknown artist", "unbekannter interpret",
@@ -21,6 +22,7 @@ COPY_SUFFIX = re.compile(r"(?:\.\d{1,2}|_\d{1,2}|\s\(\d{1,2}\)|\s-\s(?:kopie|cop
 DISC_IN_NAME = re.compile(r"[\s\-_,]*[\[(]?\s*(?:cd|disc|disk|teil)\s*(\d{1,2})\s*[\])]?\s*$", re.I)
 
 
+@lru_cache(maxsize=200_000)
 def clean(text: str) -> str:
     text = unicodedata.normalize("NFC", text or "")
     text = text.replace("’", "'").replace("´", "'")
@@ -28,15 +30,18 @@ def clean(text: str) -> str:
     return re.sub(r"\s+", " ", text).strip(" \t-_")
 
 
+@lru_cache(maxsize=200_000)
 def is_placeholder(value: str) -> bool:
     v = clean(value).lower()
     return v in PLACEHOLDERS or bool(_PLACEHOLDER_TITLE.match(v))
 
 
+@lru_cache(maxsize=200_000)
 def is_various(value: str) -> bool:
     return clean(value).lower() in VARIOUS
 
 
+@lru_cache(maxsize=200_000)
 def norm_key(text: str) -> str:
     """Vergleichsschlüssel: klein, ohne Akzente, ohne Satzzeichen."""
     t = unicodedata.normalize("NFKD", clean(text).lower())
