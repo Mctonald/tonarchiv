@@ -4,7 +4,7 @@ from __future__ import annotations
 import copy
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog,
+from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog,
                                QDialogButtonBox, QDoubleSpinBox, QFileDialog, QFormLayout,
                                QGridLayout, QGroupBox, QHBoxLayout, QHeaderView, QLabel,
                                QLineEdit, QListWidget, QListWidgetItem, QMessageBox,
@@ -258,16 +258,24 @@ class RuleListEditor(QWidget):
         self.list = QListWidget()
         self.list.setDragDropMode(QAbstractItemView.InternalMove)
         self.list.setWordWrap(True)
+        self.list.setSelectionMode(QAbstractItemView.SingleSelection)
+        self.list.setStyleSheet("QListWidget::item { padding: 4px; }"
+                                "QListWidget::item:selected { background: palette(highlight);"
+                                " color: palette(highlighted-text); }")
         self.list.itemDoubleClicked.connect(lambda _i: self.edit())
         self.list.model().rowsMoved.connect(self._reordered)
         lay.addWidget(self.list, 1)
         col = QVBoxLayout()
+        self.row_buttons = []
         for label, fn in (("Neu …", self.new), ("Bearbeiten …", self.edit), ("Kopieren", self.copy),
                           ("Nach oben", lambda: self.move(-1)), ("Nach unten", lambda: self.move(1)),
                           ("Löschen", self.delete)):
             b = QPushButton(label)
-            b.clicked.connect(fn)
+            b.clicked.connect(lambda _=False, f=fn: f())
             col.addWidget(b)
+            if label != "Neu …":
+                self.row_buttons.append(b)
+        self.list.currentRowChanged.connect(self._update_buttons)
         col.addStretch()
         lay.addLayout(col)
         self.refresh()
@@ -282,8 +290,16 @@ class RuleListEditor(QWidget):
             it.setData(Qt.UserRole, r.get("id"))
             self.list.addItem(it)
         self.list.blockSignals(False)
-        if select is not None and 0 <= select < self.list.count():
+        if select is None:
+            select = 0
+        if 0 <= select < self.list.count():
             self.list.setCurrentRow(select)
+        self._update_buttons()
+
+    def _update_buttons(self, *_):
+        has = self.list.currentRow() >= 0
+        for b in getattr(self, "row_buttons", []):
+            b.setEnabled(has)
 
     def _sync_checks(self):
         by_id = {r.get("id"): r for r in self.rules}
@@ -305,7 +321,11 @@ class RuleListEditor(QWidget):
         return self.rules
 
     def _edit_dialog(self, rule):
-        d = RuleEditor(rule, self.fields, self.actions, self)
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            d = RuleEditor(rule, self.fields, self.actions, self)
+        finally:
+            QApplication.restoreOverrideCursor()
         return d.result_rule() if d.exec() else None
 
     def new(self):
