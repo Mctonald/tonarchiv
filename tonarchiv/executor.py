@@ -181,6 +181,54 @@ def work_items(plan: Plan, move: bool = True) -> list[PlanItem]:
     return [i for i in plan.items if i.kind != "skip" and i.tag_changes]
 
 
+def space_needed(plan: Plan, copy: bool) -> tuple[int, int]:
+    """(benötigte Bytes auf dem Ziellaufwerk, freie Bytes). Verschieben auf demselben
+    Laufwerk braucht keinen zusätzlichen Platz."""
+    target = Path(plan.target)
+    try:
+        free = shutil.disk_usage(_existing_parent(target)).free
+    except OSError:
+        return 0, 0
+    need = 0
+    for it in work_items(plan, True):
+        if not it.dest or not it.changed_path:
+            continue
+        if copy or not _same_volume(it.track.src, it.dest):
+            need += it.track.size
+    for e in getattr(plan, "extras", []):
+        if copy or not _same_volume(e.src, e.dest):
+            need += e.size
+    return need, free
+
+
+def _run_extras(plan: Plan, source: Path, journal: Journal, run_id: int, mode: str, start: int,
+                remove_empty_dirs: bool, cancel) -> tuple[int, int]:
+    done = errors = 0
+    for n, e in enumerate(getattr(plan, "extras", []), start):
+        if cancel is not None and cancel.is_set():
+            break
+        op_id = journal.execute(
+            "INSERT INTO ops (run_id, seq, src, dst, old_tags, new_tags, state, kind) "
+            "VALUES (?,?,?,?,?,?,?,?)",
+            (run_id, n, str(e.src), str(e.dest), "{}", "{}", PLANNED, mode)).lastrowid
+        try:
+            if mode == COPY:
+                safe_copy(e.src, e.dest)
+            else:
+                safe_move(e.src, e.dest)
+                if remove_empty_dirs:
+                    _remove_empty_dirs(e.src.parent, source)
+            size, mtime = stamp(e.dest) or (None, None)
+            journal.execute("UPDATE ops SET state=?, after_size=?, after_mtime=? WHERE id=?",
+                            (DONE, size, mtime, op_id))
+            done += 1
+        except Exception as exc:
+            errors += 1
+            journal.execute("UPDATE ops SET state=?, error=? WHERE id=?",
+                            (FAILED, f"{type(exc).__name__}: {exc}", op_id))
+    return done, errors
+
+
 def execute(plan: Plan, source: Path, journal: Journal, *, move: bool = True,
             copy: bool = False, remove_empty_dirs: bool = True,
             progress: Progress | None = None, cancel: threading.Event | None = None) -> int:
@@ -240,6 +288,13 @@ def execute(plan: Plan, source: Path, journal: Journal, *, move: bool = True,
                 journal.execute("UPDATE ops SET state=?, error=? WHERE id=?", (FAILED, msg, op_id))
         if progress:
             progress(n, len(work), src.name)
+    if mode != TAGS:
+        if progress:
+            progress(len(work), len(work), "Begleitdateien (Cover, Booklets) …")
+        d, e = _run_extras(plan, source, journal, run_id, mode, len(work) + 1, remove_empty_dirs,
+                           cancel)
+        moved += d
+        errors += e
     state = "abgebrochen" if cancel is not None and cancel.is_set() else "fertig"
     journal.execute("UPDATE runs SET finished=?, state=?, moved=?, errors=? WHERE id=?",
                     (time.time(), state, moved, errors, run_id))

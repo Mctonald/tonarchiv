@@ -17,7 +17,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import parse, rules
-from .config import Settings
+from .config import GENRE_CATEGORY, Settings
 from .fingerprint import similarity
 from .pathing import build_relpath
 from .scanner import Track
@@ -95,9 +95,23 @@ class PlanItem:
 
 
 @dataclass
+class Extra:
+    """Begleitdatei (Cover, Booklet, Wiedergabeliste), die mit umzieht."""
+    src: Path
+    dest: Path
+    size: int = 0
+    kind: str = "begleit"          # begleit | liste
+
+    @property
+    def changed_path(self) -> bool:
+        return os.path.normcase(str(self.dest)) != os.path.normcase(str(self.src))
+
+
+@dataclass
 class Plan:
     items: list[PlanItem]
     target: Path
+    extras: list[Extra] = field(default_factory=list)
 
     def counts(self) -> Counter:
         return Counter(i.status for i in self.items)
@@ -483,15 +497,26 @@ def make_plan(tracks: list[Track], settings: Settings, target: str | Path,
     if settings.source_is_category and settings.source:
         name = Path(settings.source).name
         fixed_category = settings.category_map.get(name, name)
+    known = sorted({v for v in settings.category_map.values() if v and v != GENRE_CATEGORY})
     for t in tracks:
         cat_src = t.top_folder
         if fixed_category:
             category = fixed_category
         else:
             category = settings.category_map.get(cat_src, cat_src) if cat_src else ""
+        genre_note = ""
+        if category == GENRE_CATEGORY:
+            category = category_from_genre(t.tags.genre, known)
+            g = parse.clean(t.tags.genre)
+            genre_note = (f"Kategorie aus Genre „{g}“" if category else
+                          f"Genre „{g}“ passt zu keiner Kategorie" if g else "Kein Genre")
         min_parts = 2 if fixed_category else 3
         it = PlanItem(track=t, meta=raw_meta(t, min_parts), category=parse.clean(category),
                       min_parts=min_parts)
+        if genre_note:
+            it.rules.append(genre_note)
+            if not category:
+                it.note = genre_note
         if not t.tags.readable:
             it.kind, it.status = "unsorted", UNKNOWN
             it.note = f"Datei nicht lesbar ({t.tags.error})"
@@ -540,6 +565,111 @@ def make_plan(tracks: list[Track], settings: Settings, target: str | Path,
     for it in items:
         finish_item(it, settings, target, budget, used)
     return Plan(items=items, target=target)
+
+
+# Englische/abweichende Genre-Bezeichnungen -> übliche Kategorienamen
+GENRE_SYNONYMS = {
+    "classical": "Klassik", "klassisch": "Klassik", "opera": "Klassik", "oper": "Klassik",
+    "gospel": "Geistlich", "christian": "Geistlich", "christlich": "Geistlich",
+    "worship": "Geistlich", "religious": "Geistlich", "religiös": "Geistlich",
+    "lobpreis": "Geistlich", "kirchenmusik": "Geistlich", "spiritual": "Geistlich",
+    "ccm": "Contemporary", "contemporary christian": "Contemporary",
+    "folk": "Volksmusik", "volkstümlich": "Volksmusik", "volkstuemlich": "Volksmusik",
+    "schlager": "Volksmusik", "country": "Bluegrass", "bluegrass": "Bluegrass",
+    "comedy": "Comedy", "kabarett": "Comedy", "soundtrack": "Filmmusik", "score": "Filmmusik",
+    "filmmusik": "Filmmusik",
+}
+
+
+def category_from_genre(genre: str, categories: list[str]) -> str:
+    """Passende vorhandene Kategorie zum Genre-Tag – sonst leer (=> _Unsortiert)."""
+    from .similar import similarity
+    g = parse.clean(genre or "")
+    if not g or parse.is_placeholder(g) or not categories:
+        return ""
+    by_key = {parse.norm_key(c): c for c in categories}
+    for part in re.split(r"\s*[;/,|]\s*", g):
+        k = parse.norm_key(part)
+        if k in by_key:
+            return by_key[k]
+        syn = GENRE_SYNONYMS.get(part.strip().lower())
+        if syn and parse.norm_key(syn) in by_key:
+            return by_key[parse.norm_key(syn)]
+        best = max(categories, key=lambda c: similarity(part, c))
+        if similarity(part, best) >= 88:
+            return best
+    return ""
+
+
+COMPANION_EXT = {".jpg", ".jpeg", ".png", ".gif", ".bmp", ".webp", ".tif", ".tiff", ".pdf",
+                 ".txt", ".nfo", ".cue", ".log", ".md5", ".sfv", ".accurip"}
+PLAYLIST_EXT = {".m3u", ".m3u8", ".pls", ".wpl", ".xspf", ".zpl"}
+
+
+def plan_extras(plan: Plan, others: list[Path], source: Path, settings: Settings) -> None:
+    """Ordnet Begleitdateien zu: Cover & Co. ziehen mit ins Albumverzeichnis, wenn alle
+    Titel ihres Ordners dorthin gehen; Wiedergabelisten kommen gesammelt in einen Ordner.
+    Alles andere (z. B. desktop.ini) bleibt liegen."""
+    plan.extras = []
+    if not settings.carry_companions or not others:
+        return
+    source = Path(source)
+    dirs: dict[str, set] = defaultdict(set)
+    for it in plan.items:
+        key = os.path.normcase(str(it.track.src.parent))
+        if it.kind == "skip" or it.dest is None:
+            dirs[key].add(None)                       # bleibt liegen -> Ordner bleibt
+        elif it.kind == "duplicate":
+            dirs[key]                                  # Ordner bekannt, aber kein Ziel
+        else:
+            dirs[key].add(os.path.normcase(str(it.dest.parent)) + "|" + str(it.dest.parent))
+    used = {os.path.normcase(str(it.dest)).lower() for it in plan.items if it.dest}
+    src_key = os.path.normcase(str(source))
+
+    def album_target(folder: Path) -> Path | None:
+        for up in range(3):                          # Unterordner wie „Scans“ mitnehmen
+            k = os.path.normcase(str(folder))
+            if k == src_key or len(folder.parts) <= len(source.parts):
+                return None
+            if k in dirs:
+                t = dirs[k]
+                if len(t) == 1 and None not in t:
+                    return Path(next(iter(t)).split("|", 1)[1]), up
+                return None
+            folder = folder.parent
+        return None
+
+    for f in sorted(others):
+        ext = f.suffix.lower()
+        try:
+            size = f.stat().st_size
+        except OSError:
+            continue
+        if ext in PLAYLIST_EXT:
+            try:
+                rel = f.relative_to(source)
+            except ValueError:
+                continue
+            dest = plan.target / settings.playlists_folder / rel
+            kind = "liste"
+        elif ext in COMPANION_EXT:
+            found = album_target(f.parent)
+            if not found:
+                continue
+            base, up = found
+            sub = f.parent.relative_to(f.parents[up]) if up else Path()
+            dest = base / sub / f.name
+            kind = "begleit"
+        else:
+            continue
+        n, b = 2, dest
+        while os.path.normcase(str(dest)).lower() in used:
+            dest = b.with_name(f"{b.stem} ({n}){b.suffix}")
+            n += 1
+        used.add(os.path.normcase(str(dest)).lower())
+        e = Extra(src=f, dest=dest, size=size, kind=kind)
+        if e.changed_path:
+            plan.extras.append(e)
 
 
 def _best_spelling(counter: Counter) -> str:

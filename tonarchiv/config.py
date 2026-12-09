@@ -10,6 +10,9 @@ from pathlib import Path
 
 from . import rules
 
+# Wert in der Kategorie-Zuordnung: Kategorie aus dem Genre-Tag ableiten
+GENRE_CATEGORY = "{Genre}"
+
 
 def app_dir() -> Path:
     if sys.platform == "win32":
@@ -25,7 +28,8 @@ def app_dir() -> Path:
 PROFILE_FIELDS = ("album_template", "compilation_template", "single_template", "various_name",
                   "unsorted_folder", "duplicates_folder", "category_map", "tag_rules",
                   "placement_rules", "aliases", "auto_unify", "duplicates", "views",
-                  "write_tags", "remove_empty_source_dirs")
+                  "write_tags", "remove_empty_source_dirs", "carry_companions",
+                  "playlists_folder")
 
 
 @dataclass
@@ -52,6 +56,8 @@ class Settings:
     views: list = field(default_factory=list)      # eigene Ansichten
     write_tags: bool = True
     remove_empty_source_dirs: bool = True
+    carry_companions: bool = True              # Cover, Booklets usw. mit ins Albumverzeichnis
+    playlists_folder: str = "_Wiedergabelisten"
 
     @classmethod
     def path(cls) -> Path:
@@ -71,7 +77,14 @@ class Settings:
         d = rules.default_duplicates()
         d.update(s.duplicates or {})
         s.duplicates = d
+        s.migrate()
         return s
+
+    def migrate(self) -> None:
+        """Audials-Aufnahmen bilden keine eigene Kategorie, sondern werden nach Genre verteilt."""
+        for k, v in list((self.category_map or {}).items()):
+            if "audials" in k.lower() and v == k:
+                self.category_map[k] = GENRE_CATEGORY
 
     def save(self) -> None:
         self.path().write_text(json.dumps(asdict(self), indent=2, ensure_ascii=False),
