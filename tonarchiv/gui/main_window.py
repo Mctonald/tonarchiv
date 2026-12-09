@@ -15,12 +15,14 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QFileDia
                                QTableView, QVBoxLayout, QWidget)
 
 from .. import __version__, fingerprint, online, rules
+from ..similar import field_values
 from ..config import Settings, app_dir
 from ..executor import Journal, execute, undo, work_items
 from ..planner import (CHECK, DUPLICATE, OK, STATUS_LABEL, UNCHANGED, UNKNOWN,
-                       duplicate_candidates, find_variants, make_plan)
+                       duplicate_candidates, make_plan)
 from ..scanner import ScanResult, scan
 from .dialogs import HistoryDialog
+from .filter_header import FilterHeader
 from .models import COLUMNS, STATUS_COLOR, PlanFilter, PlanModel
 from .rules_ui import RulesDialog, ViewEditor
 from .tag_panel import TagPanel
@@ -131,6 +133,10 @@ class MainWindow(QMainWindow):
         self.search.textChanged.connect(lambda t: self.proxy.set_text(t))
         self.search.setMinimumWidth(260)
         row.addWidget(self.search)
+        clear_btn = QPushButton("Filter leeren")
+        clear_btn.setToolTip("Suche und alle Spaltenfilter zurücksetzen")
+        clear_btn.clicked.connect(lambda: (self.search.clear(), self.filter_header.clear_filters()))
+        row.addWidget(clear_btn)
         lay.addLayout(row)
 
         # Tabelle + Tag-Leiste
@@ -139,7 +145,13 @@ class MainWindow(QMainWindow):
         self.proxy = PlanFilter(self)
         self.proxy.setSourceModel(self.model)
         self.table = QTableView()
+        self.filter_header = FilterHeader(self.table)
+        self.table.setHorizontalHeader(self.filter_header)
         self.table.setModel(self.proxy)
+        self.filter_header.set_filter_columns(len(COLUMNS))
+        self.filter_header.filterChanged.connect(self.proxy.set_column_filter)
+        self.table.horizontalScrollBar().valueChanged.connect(
+            lambda _: self.filter_header.adjust_editors())
         self.table.setSortingEnabled(True)
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.table.setEditTriggers(QAbstractItemView.DoubleClicked | QAbstractItemView.EditKeyPressed)
@@ -177,11 +189,15 @@ class MainWindow(QMainWindow):
         self.tags_btn = QPushButton("Nur Tags speichern")
         self.tags_btn.setToolTip("Tags schreiben, Dateien bleiben, wo sie sind")
         self.tags_btn.clicked.connect(lambda: self.start_execute(move=False))
+        self.copy_btn = QPushButton("Als Kopie einsortieren")
+        self.copy_btn.setToolTip("Dateien in die neue Struktur kopieren und dort die Tags schreiben – "
+                                 "die bisherige Sammlung bleibt völlig unverändert")
+        self.copy_btn.clicked.connect(lambda: self.start_execute(move=True, copy=True))
         self.run_btn = QPushButton("Einsortieren")
         self.run_btn.setToolTip("Tags schreiben und Dateien in die neue Struktur verschieben")
         self.run_btn.clicked.connect(lambda: self.start_execute(move=True))
         self.run_btn.setMinimumWidth(150)
-        for b in (self.tags_btn, self.run_btn, self.export_btn):
+        for b in (self.tags_btn, self.copy_btn, self.run_btn, self.export_btn):
             b.setEnabled(False)
         row.addWidget(self.progress, 1)
         row.addWidget(self.progress_label)
@@ -189,6 +205,7 @@ class MainWindow(QMainWindow):
         row.addStretch()
         row.addWidget(self.export_btn)
         row.addWidget(self.tags_btn)
+        row.addWidget(self.copy_btn)
         row.addWidget(self.run_btn)
         lay.addLayout(row)
 
@@ -207,7 +224,8 @@ class MainWindow(QMainWindow):
     def busy(self, on: bool, text: str = ""):
         for w in (self.scan_btn, self.src_edit, self.dst_edit):
             w.setEnabled(not on)
-        for w in (self.run_btn, self.tags_btn, self.fp_btn, self.year_btn, self.export_btn):
+        for w in (self.run_btn, self.copy_btn, self.tags_btn, self.fp_btn, self.year_btn,
+                  self.export_btn):
             w.setEnabled(not on and self.plan is not None)
         self.progress.setVisible(on)
         self.cancel_btn.setVisible(on)
@@ -372,7 +390,8 @@ class MainWindow(QMainWindow):
                               self.online_years)
         self.model.set_plan(self.plan, self.scan_result.source)
         self.update_summary()
-        for w in (self.run_btn, self.tags_btn, self.fp_btn, self.year_btn, self.export_btn):
+        for w in (self.run_btn, self.copy_btn, self.tags_btn, self.fp_btn, self.year_btn,
+                  self.export_btn):
             w.setEnabled(True)
         if selected:
             sm = self.table.selectionModel()
@@ -419,7 +438,7 @@ class MainWindow(QMainWindow):
                                     f"Für {len(reqs)} Alben ohne Jahr wurde bereits gesucht; "
                                     "MusicBrainz kennt sie nicht.")
             return
-        minutes = max(1, round(len(todo) * 1.15 / 60))
+        minutes = max(1, round(len(todo) * 2.5 / 60))
         if QMessageBox.question(self, "Albumjahre",
                                 f"{len(todo)} Alben ohne Jahr werden bei MusicBrainz nachgeschlagen "
                                 f"(etwa {minutes} Minute(n)). Es werden nur Interpret und Albumtitel "
@@ -431,10 +450,19 @@ class MainWindow(QMainWindow):
             self.online_years = online.known_years(self.mb, self.plan)
             self.busy(False)
             self.replan()
-            QMessageBox.information(self, "Albumjahre",
-                                    f"{len(found)} von {len(todo)} Alben haben jetzt ein Jahr. "
-                                    "Die Jahre werden beim Speichern in die Tags geschrieben."
-                                    + (" Abgebrochen." if self.cancel.is_set() else ""))
+            open_ = sum(1 for r in todo if self.mb.cached(r[0], r[1]) is None)
+            unknown = len(todo) - len(found) - open_
+            msg = f"{len(found)} von {len(todo)} Alben haben jetzt ein Jahr."
+            if unknown:
+                msg += (f"\n\n{unknown} kennt MusicBrainz nicht – das Jahr bitte selbst eintragen "
+                        "(Ansicht „Ohne Jahr“ oder Spaltenfilter Jahr = leer).")
+            if open_:
+                msg += (f"\n\n{open_} konnten nicht abgefragt werden (MusicBrainz überlastet oder "
+                        "keine Verbindung) – einfach später noch einmal auf den Knopf klicken.")
+            msg += "\n\nDie Jahre werden beim Speichern in die Tags geschrieben."
+            if self.cancel.is_set():
+                msg += " Abgebrochen."
+            QMessageBox.information(self, "Albumjahre", msg)
         self.run_in_thread(online.fetch_years, done, self.mb, todo, cancel=self.cancel)
 
     # ---------------------------------------------------------------- Fingerabdrücke
@@ -571,35 +599,43 @@ class MainWindow(QMainWindow):
         self.replan()
 
     # ---------------------------------------------------------------- Ausführen
-    def start_execute(self, move: bool):
+    def start_execute(self, move: bool, copy: bool = False):
         if not self.plan:
             return
         todo = work_items(self.plan, move)
+        if copy:
+            todo = [i for i in todo if i.dest and i.dest != i.track.src]
         if not todo:
             QMessageBox.information(self, "Ausführen", "Es gibt nichts zu tun.")
             return
         if move:
             c = self.plan.counts()
-            msg = (f"{len(todo)} Dateien werden jetzt nach\n{self.plan.target}\nverschoben"
+            verb = "kopiert" if copy else "verschoben"
+            msg = (f"{len(todo)} Dateien werden jetzt nach\n{self.plan.target}\n{verb}"
                    + (" und ihre Tags angepasst" if self.settings.write_tags else "") + ".\n\n"
                    f"Davon: {c.get(OK, 0)} sicher, {c.get(CHECK, 0)} zu prüfen, "
                    f"{c.get(UNKNOWN, 0)} nach _Unsortiert, {c.get(DUPLICATE, 0)} Duplikate.\n\n")
+            if copy:
+                msg += ("Die bisherige Sammlung bleibt völlig unverändert – auch ihre Tags. "
+                        "Auf dem Ziellaufwerk wird entsprechend viel Platz gebraucht.\n\n")
         else:
             msg = f"In {len(todo)} Dateien werden die Tags geändert. Die Dateien bleiben, wo sie sind.\n\n"
         msg += "Nichts wird gelöscht; der Lauf lässt sich im Verlauf komplett rückgängig machen. Fortfahren?"
         if QMessageBox.question(self, "Ausführen", msg) != QMessageBox.Yes:
             return
-        self.busy(True, "Verschiebe …" if move else "Schreibe Tags …")
-        self.run_in_thread(execute, lambda r: self.on_executed(r, move), self.plan,
-                           self.scan_result.source, self.journal, move=move,
+        self.busy(True, "Kopiere …" if copy else "Verschiebe …" if move else "Schreibe Tags …")
+        self.run_in_thread(execute, lambda r: self.on_executed(r, move, copy), self.plan,
+                           self.scan_result.source, self.journal, move=move, copy=copy,
                            remove_empty_dirs=self.settings.remove_empty_source_dirs, cancel=self.cancel)
 
-    def on_executed(self, run_id, move):
+    def on_executed(self, run_id, move, copy=False):
         run = next(r for r in self.journal.runs() if r.id == run_id)
         self.plan = None
         self.model.set_plan(None, Path())
         self.busy(False)
-        text = (f"{run.moved} Dateien " + ("einsortiert" if move else "mit neuen Tags gespeichert") + "."
+        done_text = "als Kopie einsortiert" if copy else "einsortiert" if move \
+            else "mit neuen Tags gespeichert"
+        text = (f"{run.moved} Dateien {done_text}."
                 + (f"\n{run.errors} Dateien konnten nicht bearbeitet werden; Details im Verlauf."
                    if run.errors else "")
                 + "\n\nDer Lauf kann unter „Verlauf / Rückgängig“ zurückgesetzt werden.")
@@ -630,7 +666,7 @@ class MainWindow(QMainWindow):
     def open_rules(self, tab=0):
         tops = sorted({t.top_folder for t in self.scan_result.tracks if t.top_folder}) \
             if self.scan_result else []
-        provider = (lambda f: find_variants(self.plan.items, f)) if self.plan else None
+        provider = (lambda f: field_values(self.plan.items, f)) if self.plan else None
         if RulesDialog(self.settings, tops, provider, self, start_tab=tab).exec():
             self.settings = Settings.load()
             self.fill_views()
