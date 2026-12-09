@@ -9,12 +9,12 @@ from pathlib import Path
 
 from PySide6.QtCore import QObject, QThread, Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QKeySequence
-from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QFileDialog, QHBoxLayout,
+from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QFileDialog, QHBoxLayout,
                                QHeaderView, QInputDialog, QLabel, QLineEdit, QMainWindow,
                                QMenu, QMessageBox, QProgressBar, QPushButton, QSplitter,
                                QTableView, QVBoxLayout, QWidget)
 
-from .. import __version__, fingerprint, rules
+from .. import __version__, fingerprint, online, rules
 from ..config import Settings, app_dir
 from ..executor import Journal, execute, undo, work_items
 from ..planner import (CHECK, DUPLICATE, OK, STATUS_LABEL, UNCHANGED, UNKNOWN,
@@ -50,6 +50,8 @@ class MainWindow(QMainWindow):
         self.settings = Settings.load()
         self.journal = Journal()
         self.fp_cache = fingerprint.Cache(app_dir() / "fingerabdruecke.db")
+        self.mb = online.MusicBrainz(app_dir() / "musicbrainz.db")
+        self.online_years: dict = {}
         self.scan_result: ScanResult | None = None
         self.plan = None
         self.thread: QThread | None = None
@@ -73,6 +75,16 @@ class MainWindow(QMainWindow):
             btn.clicked.connect(lambda _=False, e=edit: self.choose_dir(e))
             row.addWidget(btn)
             lay.addLayout(row)
+            if edit is self.src_edit:
+                self.src_is_cat = QCheckBox("Quellordner ist selbst eine Kategorie "
+                                            "(z. B. E:\\Musik\\Filmmusik statt E:\\Musik)")
+                self.src_is_cat.setChecked(self.settings.source_is_category)
+                self.src_is_cat.toggled.connect(self.source_category_toggled)
+                sub = QHBoxLayout()
+                sub.addSpacing(196)
+                sub.addWidget(self.src_is_cat)
+                sub.addStretch()
+                lay.addLayout(sub)
 
         row = QHBoxLayout()
         self.scan_btn = QPushButton("Einlesen")
@@ -81,12 +93,18 @@ class MainWindow(QMainWindow):
         self.fp_btn = QPushButton("Duplikate per Fingerabdruck prüfen")
         self.fp_btn.setEnabled(False)
         self.fp_btn.clicked.connect(self.start_fingerprints)
+        self.year_btn = QPushButton("Fehlende Albumjahre online suchen")
+        self.year_btn.setToolTip("Erscheinungsjahre bei MusicBrainz nachschlagen (Internet nötig, "
+                                 "etwa 1 Album pro Sekunde, Ergebnisse werden gespeichert)")
+        self.year_btn.setEnabled(False)
+        self.year_btn.clicked.connect(self.start_year_lookup)
         rules_btn = QPushButton("Regeln …")
         rules_btn.clicked.connect(lambda: self.open_rules(0))
         history_btn = QPushButton("Verlauf / Rückgängig …")
         history_btn.clicked.connect(self.open_history)
         row.addWidget(self.scan_btn)
         row.addWidget(self.fp_btn)
+        row.addWidget(self.year_btn)
         row.addStretch()
         row.addWidget(rules_btn)
         row.addWidget(history_btn)
@@ -189,7 +207,7 @@ class MainWindow(QMainWindow):
     def busy(self, on: bool, text: str = ""):
         for w in (self.scan_btn, self.src_edit, self.dst_edit):
             w.setEnabled(not on)
-        for w in (self.run_btn, self.tags_btn, self.fp_btn, self.export_btn):
+        for w in (self.run_btn, self.tags_btn, self.fp_btn, self.year_btn, self.export_btn):
             w.setEnabled(not on and self.plan is not None)
         self.progress.setVisible(on)
         self.cancel_btn.setVisible(on)
@@ -223,7 +241,12 @@ class MainWindow(QMainWindow):
 
     def on_failed(self, text):
         self.busy(False)
-        QMessageBox.critical(self, "Fehler", "Es ist ein unerwarteter Fehler aufgetreten:\n\n" + text)
+        last = text.strip().splitlines()[-1] if text.strip() else text
+        if last.startswith(("ConnectionError", "OSError", "URLError")):
+            QMessageBox.warning(self, "Verbindung", last.split(":", 1)[-1].strip())
+            return
+        QMessageBox.critical(self, "Fehler", f"Es ist ein unerwarteter Fehler aufgetreten:\n\n{last}"
+                             f"\n\nDetails:\n{text[-1500:]}")
 
     def check_dirs(self, need_target=True):
         src, dst = self.src_edit.text().strip(), self.dst_edit.text().strip()
@@ -318,12 +341,19 @@ class MainWindow(QMainWindow):
         self.scan_result = result
         for t in result.tracks:          # bekannte Fingerabdrücke aus dem Zwischenspeicher
             t.fingerprint = self.fp_cache.get(t)
-        tops = sorted({t.top_folder for t in result.tracks if t.top_folder})
+        if self.settings.source_is_category:
+            tops = [Path(self.settings.source).name]
+        else:
+            tops = sorted({t.top_folder for t in result.tracks if t.top_folder})
         new = [t for t in tops if t not in self.settings.category_map]
         for t in new:
             self.settings.category_map[t] = t
         self.settings.save()
+        self.online_years = {}
         self.replan()
+        self.online_years = online.known_years(self.mb, self.plan)
+        if self.online_years:
+            self.replan()
         self.busy(False)
         if new:
             QMessageBox.information(
@@ -338,10 +368,11 @@ class MainWindow(QMainWindow):
         if not self.scan_result:
             return
         selected = {id(it.track) for it in self.selected_items()} if self.plan else set()
-        self.plan = make_plan(self.scan_result.tracks, self.settings, Path(self.settings.target))
+        self.plan = make_plan(self.scan_result.tracks, self.settings, Path(self.settings.target),
+                              self.online_years)
         self.model.set_plan(self.plan, self.scan_result.source)
         self.update_summary()
-        for w in (self.run_btn, self.tags_btn, self.fp_btn, self.export_btn):
+        for w in (self.run_btn, self.tags_btn, self.fp_btn, self.year_btn, self.export_btn):
             w.setEnabled(True)
         if selected:
             sm = self.table.selectionModel()
@@ -365,6 +396,46 @@ class MainWindow(QMainWindow):
         if self.scan_result.ignored:
             parts.append(f"{len(self.scan_result.ignored)} andere Dateien bleiben liegen")
         self.summary.setText("&nbsp;&nbsp; ".join(parts))
+
+    def source_category_toggled(self, on: bool):
+        self.settings.source_is_category = on
+        if on and self.settings.source:
+            name = Path(self.settings.source).name
+            self.settings.category_map.setdefault(name, name)
+        self.settings.save()
+        self.replan()
+
+    # ---------------------------------------------------------------- Albumjahre online
+    def start_year_lookup(self):
+        if not self.plan:
+            return
+        reqs = online.album_requests(self.plan)
+        todo = [r for r in reqs if self.mb.cached(r[0], r[1]) is None]
+        if not reqs:
+            QMessageBox.information(self, "Albumjahre", "Alle Alben haben bereits ein Jahr.")
+            return
+        if not todo:
+            QMessageBox.information(self, "Albumjahre",
+                                    f"Für {len(reqs)} Alben ohne Jahr wurde bereits gesucht; "
+                                    "MusicBrainz kennt sie nicht.")
+            return
+        minutes = max(1, round(len(todo) * 1.15 / 60))
+        if QMessageBox.question(self, "Albumjahre",
+                                f"{len(todo)} Alben ohne Jahr werden bei MusicBrainz nachgeschlagen "
+                                f"(etwa {minutes} Minute(n)). Es werden nur Interpret und Albumtitel "
+                                "übertragen. Fortfahren?") != QMessageBox.Yes:
+            return
+        self.busy(True, "Frage MusicBrainz …")
+
+        def done(found):
+            self.online_years = online.known_years(self.mb, self.plan)
+            self.busy(False)
+            self.replan()
+            QMessageBox.information(self, "Albumjahre",
+                                    f"{len(found)} von {len(todo)} Alben haben jetzt ein Jahr. "
+                                    "Die Jahre werden beim Speichern in die Tags geschrieben."
+                                    + (" Abgebrochen." if self.cancel.is_set() else ""))
+        self.run_in_thread(online.fetch_years, done, self.mb, todo, cancel=self.cancel)
 
     # ---------------------------------------------------------------- Fingerabdrücke
     def start_fingerprints(self, auto=False):
