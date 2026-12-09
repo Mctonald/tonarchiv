@@ -1,0 +1,56 @@
+name: Windows-Build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Abhängigkeiten installieren
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pyinstaller pytest
+
+      - name: Tests
+        run: python -m pytest -q
+
+      - name: fpcalc (Chromaprint) für Audio-Fingerabdrücke holen
+        shell: pwsh
+        run: |
+          $url = "https://github.com/acoustid/chromaprint/releases/download/v1.5.1/chromaprint-fpcalc-1.5.1-windows-x86_64.zip"
+          Invoke-WebRequest $url -OutFile fpcalc.zip
+          Expand-Archive fpcalc.zip -DestinationPath fpcalc
+          Copy-Item (Get-ChildItem fpcalc -Recurse -Filter fpcalc.exe).FullName .
+
+      - name: Anwendung bauen
+        run: >
+          pyinstaller --noconfirm --clean --windowed --name Tonarchiv
+          --collect-submodules tonarchiv --add-binary "fpcalc.exe;." run_tonarchiv.py
+
+      - name: Paketieren
+        shell: pwsh
+        run: Compress-Archive -Path dist/Tonarchiv/* -DestinationPath Tonarchiv-windows.zip
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Tonarchiv-windows
+          path: Tonarchiv-windows.zip
+
+      - name: Release anlegen
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: Tonarchiv-windows.zip
