@@ -106,3 +106,18 @@ def guess_from_folder(folder: str) -> Guess:
     else:
         g.album = clean(name)
     return g
+
+
+YEAR_IN_NAME = re.compile(r"[\(\[]\s*((?:19[0-9]|20[0-4])\d)\s*[\)\]]|^((?:19[0-9]|20[0-4])\d)\s*-\s+")
+
+
+def year_from_name(name: str) -> int:
+    """'Thriller (1982)', '1982 - Thriller', 'Hits [1995]' -> Jahr, sonst 0."""
+    m = YEAR_IN_NAME.search(name or "")
+    if not m:
+        return 0
+    return int(m.group(1) or m.group(2))
+
+
+def strip_year(name: str) -> str:
+    return clean(YEAR_IN_NAME.sub("", name or ""))

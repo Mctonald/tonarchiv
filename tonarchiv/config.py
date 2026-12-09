@@ -33,6 +33,7 @@ class Settings:
     source: str = ""
     target: str = ""
     acoustid_key: str = ""
+    source_is_category: bool = False   # Quellordner selbst ist eine Kategorie (z. B. E:\\Musik\\Klassik)
     # Vorlagen: {Kategorie} {Interpret} {Album} {Jahr} {CD} {Nr} {Titel} {Titelinterpret}
     album_template: str = "{Kategorie}\\{Interpret}\\{Album}[ ({Jahr})]\\[CD{CD}\\][{Nr} - ]{Titel}"
     compilation_template: str = "{Kategorie}\\{Interpret}\\{Album}[ ({Jahr})]\\[CD{CD}\\][{Nr} - ]{Titelinterpret} - {Titel}"
