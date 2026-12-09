@@ -130,12 +130,42 @@ class PlanModel(QAbstractTableModel):
         return True
 
 
+def column_match(value: str, flt: str) -> bool:
+    """Spaltenfilter: Text = enthält, !Text = enthält nicht, (leer), <1990, >2000, =1975."""
+    flt = flt.strip()
+    if not flt:
+        return True
+    v = (value or "").strip()
+    low = flt.lower()
+    if low in ("(leer)", "leer()", "()"):
+        return not v
+    if low in ("!(leer)", "(nicht leer)"):
+        return bool(v)
+    if flt[0] in "<>=" and flt[1:].strip().lstrip("=").strip().isdigit():
+        if not v.isdigit():
+            return False
+        op = flt[:2] if flt[:2] in ("<=", ">=") else flt[0]
+        n, x = int(flt[len(op):].strip()), int(v)
+        return {"<": x < n, ">": x > n, "=": x == n, "<=": x <= n, ">=": x >= n}[op]
+    if flt.startswith("!"):
+        return flt[1:].lower() not in v.lower()
+    return all(w in v.lower() for w in low.split())
+
+
 class PlanFilter(QSortFilterProxyModel):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.view: dict | None = None
         self.text = ""
+        self.columns: dict[int, str] = {}
         self.setSortRole(Qt.UserRole)
+
+    def set_column_filter(self, col: int, text: str):
+        if text.strip():
+            self.columns[col] = text
+        else:
+            self.columns.pop(col, None)
+        self.invalidateFilter()
 
     def set_view(self, view: dict | None):
         self.view = view if view and view.get("conditions") else None
@@ -152,6 +182,9 @@ class PlanFilter(QSortFilterProxyModel):
         it = model.item(row)
         if self.view and not rules.matches({**self.view, "enabled": True}, it.context()):
             return False
+        for col, flt in self.columns.items():
+            if not column_match(model._text(it, col), flt):
+                return False
         if self.text:
             hay = " ".join(model._text(it, c) for c in (1, 2, 3, 6, 7, 8, 9)).lower()
             return all(word in hay for word in self.text.split())
