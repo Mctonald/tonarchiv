@@ -426,7 +426,9 @@ class RulesDialog(QDialog):
                                    sorted(self.alias_table.selectionModel().selectedRows(),
                                           key=lambda x: -x.row())])
         row.addWidget(b)
-        b = QPushButton("Varianten in der Sammlung finden")
+        b = QPushButton("Ähnliche Schreibweisen finden …")
+        b.setToolTip("Tippfehler, Akzente und abgekürzte Vornamen in der eingelesenen Sammlung "
+                     "suchen – mit einstellbarer Ähnlichkeit")
         b.setEnabled(variants_provider is not None)
         b.clicked.connect(self._suggest_variants)
         row.addWidget(b)
@@ -592,20 +594,19 @@ class RulesDialog(QDialog):
         self.alias_table.setItem(r, 2, QTableWidgetItem(canonical))
 
     def _suggest_variants(self):
+        from .similar_ui import SimilarDialog
         existing = {(self.alias_table.cellWidget(r, 0).currentData(),
                      (self.alias_table.item(r, 1).text() if self.alias_table.item(r, 1) else "").lower())
                     for r in range(self.alias_table.rowCount())}
-        added = 0
-        for field in ("artist", "albumartist", "album", "composer", "genre"):
-            for best, counter in self.variants_provider(field):
-                for variant in counter:
-                    if variant != best and (field, variant.lower()) not in existing:
-                        self._add_alias(field, variant, best)
-                        added += 1
-        QMessageBox.information(self, "Schreibweisen",
-                                f"{added} Varianten gefunden und eingetragen. Bitte die richtige "
-                                "Schreibweise prüfen und nicht gewünschte Zeilen entfernen."
-                                if added else "Keine neuen Schreibvarianten gefunden.")
+        d = SimilarDialog(self.variants_provider, existing, self)
+        d.exec()
+        for field, variant, canonical in d.result_rows:
+            self._add_alias(field, variant, canonical)
+        if d.result_rows:
+            self.alias_table.scrollToBottom()
+            QMessageBox.information(self, "Schreibweisen",
+                                    f"{len(d.result_rows)} Schreibweisen eingetragen. Sie wirken, "
+                                    "sobald du dieses Fenster mit „Übernehmen“ schließt.")
 
     def _collect(self, s: Settings):
         s.tag_rules = self.tag_rules.value()
