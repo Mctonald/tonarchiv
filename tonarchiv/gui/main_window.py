@@ -17,9 +17,10 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QFileDia
 from .. import __version__, fingerprint, online, rules
 from ..similar import field_values
 from ..config import Settings, app_dir
-from ..executor import Journal, execute, undo, work_items
+from ..config import GENRE_CATEGORY
+from ..executor import Journal, execute, space_needed, undo, work_items
 from ..planner import (CHECK, DUPLICATE, OK, STATUS_LABEL, UNCHANGED, UNKNOWN,
-                       duplicate_candidates, make_plan)
+                       duplicate_candidates, make_plan, plan_extras)
 from ..scanner import ScanResult, scan
 from .dialogs import HistoryDialog
 from .filter_header import FilterHeader
@@ -366,6 +367,7 @@ class MainWindow(QMainWindow):
         new = [t for t in tops if t not in self.settings.category_map]
         for t in new:
             self.settings.category_map[t] = t
+        self.settings.migrate()            # Audials-Aufnahmen: Kategorie aus dem Genre
         self.settings.save()
         self.online_years = {}
         self.replan()
@@ -377,8 +379,11 @@ class MainWindow(QMainWindow):
             QMessageBox.information(
                 self, "Kategorien",
                 "Die bisherigen Hauptordner werden als Kategorien übernommen:\n\n  "
-                + "\n  ".join(new)
-                + "\n\nUnter „Regeln → Ablage“ kannst du sie umbenennen oder zusammenlegen.")
+                + "\n  ".join(n + ("  → Kategorie aus dem Genre"
+                                    if self.settings.category_map.get(n) == GENRE_CATEGORY else "")
+                               for n in new)
+                + "\n\nUnter „Regeln → Ablage“ kannst du sie umbenennen oder zusammenlegen "
+                  "({Genre} = Kategorie aus dem Genre-Tag).")
         if self.settings.duplicates.get("enabled") and self.settings.duplicates.get("use_fingerprint"):
             self.start_fingerprints(auto=True)
 
@@ -388,6 +393,7 @@ class MainWindow(QMainWindow):
         selected = {id(it.track) for it in self.selected_items()} if self.plan else set()
         self.plan = make_plan(self.scan_result.tracks, self.settings, Path(self.settings.target),
                               self.online_years)
+        plan_extras(self.plan, self.scan_result.ignored, self.scan_result.source, self.settings)
         self.model.set_plan(self.plan, self.scan_result.source)
         self.update_summary()
         for w in (self.run_btn, self.copy_btn, self.tags_btn, self.fp_btn, self.year_btn,
@@ -412,8 +418,15 @@ class MainWindow(QMainWindow):
             if c.get(st):
                 parts.append(f"<span style='color:{STATUS_COLOR[st]}'>■</span> "
                              f"{STATUS_LABEL[st]}: <b>{c[st]}</b>")
-        if self.scan_result.ignored:
-            parts.append(f"{len(self.scan_result.ignored)} andere Dateien bleiben liegen")
+        extras = self.plan.extras
+        if extras:
+            covers = sum(1 for e in extras if e.kind == "begleit")
+            lists = len(extras) - covers
+            parts.append(f"+ {covers} Begleitdateien (Cover, Booklets)"
+                         + (f", {lists} Wiedergabelisten" if lists else ""))
+        rest = len(self.scan_result.ignored) - len(extras)
+        if rest > 0:
+            parts.append(f"{rest} andere Dateien bleiben liegen")
         self.summary.setText("&nbsp;&nbsp; ".join(parts))
 
     def source_category_toggled(self, on: bool):
@@ -608,13 +621,27 @@ class MainWindow(QMainWindow):
         if not todo:
             QMessageBox.information(self, "Ausführen", "Es gibt nichts zu tun.")
             return
+        space_text = ""
+        if move:
+            need, free = space_needed(self.plan, copy)
+            gb = lambda b: f"{b / 1024 ** 3:.1f} GB".replace(".", ",")
+            if need and free and need + 512 * 1024 ** 2 > free:
+                QMessageBox.warning(self, "Zu wenig Platz",
+                                    f"Auf dem Ziellaufwerk werden {gb(need)} gebraucht, frei sind "
+                                    f"nur {gb(free)}.\n\nBitte Platz schaffen oder einen Zielordner "
+                                    "auf einem anderen Laufwerk wählen. Es wurde nichts verändert.")
+                return
+            if need:
+                space_text = f"Platzbedarf: {gb(need)} (frei: {gb(free)}).\n\n"
         if move:
             c = self.plan.counts()
             verb = "kopiert" if copy else "verschoben"
             msg = (f"{len(todo)} Dateien werden jetzt nach\n{self.plan.target}\n{verb}"
                    + (" und ihre Tags angepasst" if self.settings.write_tags else "") + ".\n\n"
                    f"Davon: {c.get(OK, 0)} sicher, {c.get(CHECK, 0)} zu prüfen, "
-                   f"{c.get(UNKNOWN, 0)} nach _Unsortiert, {c.get(DUPLICATE, 0)} Duplikate.\n\n")
+                   f"{c.get(UNKNOWN, 0)} nach _Unsortiert, {c.get(DUPLICATE, 0)} Duplikate.\n"
+                   + (f"Dazu {len(self.plan.extras)} Begleitdateien (Cover, Booklets, Listen).\n"
+                      if self.plan.extras else "") + "\n" + space_text)
             if copy:
                 msg += ("Die bisherige Sammlung bleibt völlig unverändert – auch ihre Tags. "
                         "Auf dem Ziellaufwerk wird entsprechend viel Platz gebraucht.\n\n")
