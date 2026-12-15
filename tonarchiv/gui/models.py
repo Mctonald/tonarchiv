@@ -35,12 +35,17 @@ COLUMNS = [
 ]
 
 
+def cover_key(it: PlanItem):
+    return (str(it.track.src.parent), it.meta.album)
+
+
 class PlanModel(QAbstractTableModel):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.plan: Plan | None = None
         self.source = Path()
         self.edit_callback = None   # (items, field, value) -> None
+        self.covers = None          # CoverCache für kleine Bilder in der Album-Spalte
 
     def set_plan(self, plan: Plan | None, source: Path) -> None:
         self.beginResetModel()
@@ -104,6 +109,8 @@ class PlanModel(QAbstractTableModel):
         col = index.column()
         if role in (Qt.DisplayRole, Qt.EditRole, Qt.ToolTipRole):
             return self._text(it, col)
+        if role == Qt.DecorationRole and col == 3 and self.covers is not None and it.meta.album:
+            return self.covers.get(cover_key(it), it.track.src, 18)
         if role == Qt.ForegroundRole and col == 0:
             return QBrush(QColor(STATUS_COLOR[it.status]))
         if role == Qt.UserRole:      # Sortierschlüssel
