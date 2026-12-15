@@ -70,7 +70,7 @@ def _german_questions() -> None:
 def main() -> int:
     from PySide6.QtWidgets import QApplication
 
-    from .gui.main_window import MainWindow
+    from .gui.workbench import Workbench as MainWindow
 
     app = QApplication(sys.argv)
     app.setApplicationName("Tonarchiv")
