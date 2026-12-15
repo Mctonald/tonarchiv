@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from PySide6.QtCore import Qt, Signal
+from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import (QFormLayout, QGroupBox, QHBoxLayout, QLabel, QLineEdit,
                                QPushButton, QScrollArea, QVBoxLayout, QWidget)
 
@@ -37,6 +38,13 @@ class TagPanel(QWidget):
         scroll.setWidget(inner)
         lay = QVBoxLayout(inner)
 
+        self.cover = QLabel()
+        self.cover.setFixedSize(160, 160)
+        self.cover.setAlignment(Qt.AlignCenter)
+        self.cover.setStyleSheet("QLabel { border: 1px solid palette(mid); color: gray; }")
+        self.cover.setText("kein Cover")
+        self.cover.hide()
+        lay.addWidget(self.cover, 0, Qt.AlignHCenter)
         self.header = QLabel("Keine Auswahl")
         self.header.setWordWrap(True)
         lay.addWidget(self.header)
@@ -75,6 +83,14 @@ class TagPanel(QWidget):
         lay.addWidget(box)
         lay.addStretch()
         self.set_items([])
+
+    def show_cover(self, pixmap, visible: bool = True):
+        self.cover.setVisible(visible)
+        if pixmap is not None and not pixmap.isNull():
+            self.cover.setPixmap(pixmap)
+        else:
+            self.cover.setPixmap(QPixmap())
+            self.cover.setText("kein Cover")
 
     def set_items(self, items: list[PlanItem]):
         self.items = items
