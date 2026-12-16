@@ -51,6 +51,7 @@ class Meta:
     inferred: set = field(default_factory=set)   # aus Namen abgeleitet
     edited: set = field(default_factory=set)     # von Hand korrigiert
     cleared: set = field(default_factory=set)    # bewusst geleert
+    source: dict = field(default_factory=dict)  # Feld -> woher der neue Wert stammt
 
 
 @dataclass(eq=False)
@@ -97,7 +98,8 @@ class PlanItem:
                **self._static(), "album_size": self.album_size,
                "kind": KIND_LABEL.get(self.kind, ""), "interpret": self.interpret,
                "status": STATUS_LABEL.get(self.status, ""),
-               "changes": "ja" if self.tag_changes else "nein"}
+               "changes": "ja" if self.tag_changes else "nein",
+               "online": "ja" if "MusicBrainz" in self.meta.source.get("year", "") else "nein"}
         if extra:
             ctx.update(extra)
         return ctx
@@ -159,6 +161,9 @@ def raw_meta(t: Track, min_parts: int = 3) -> Meta:
 
 # ------------------------------------------------------------------ Schritt 2: Tag-Regeln
 
+_FILL_LABEL = {"filename": "Dateiname", "folder": "Ordnername", "category": "Kategorie"}
+
+
 def _fill_value(item: PlanItem, field_name: str, source: str):
     t, m = item.track, item.meta
     if source == "filename":
@@ -179,8 +184,10 @@ def _fill_value(item: PlanItem, field_name: str, source: str):
     return getattr(m, source, "")
 
 
-def _set_meta(item: PlanItem, f: str, value) -> None:
+def _set_meta(item: PlanItem, f: str, value, src: str = "") -> None:
     m = item.meta
+    if src and f != "category":
+        m.source[f] = src
     if f == "category":
         item.category = parse.clean(str(value))
         return
@@ -214,7 +221,8 @@ def apply_tag_rules(item: PlanItem, rule_list: list[dict]) -> None:
                 continue
             elif typ in ("set", "clear"):
                 before = ctx.get(f)
-                _set_meta(item, f, rules.fill_placeholders(val, ctx) if typ == "set" else "")
+                _set_meta(item, f, rules.fill_placeholders(val, ctx) if typ == "set" else "",
+                          "Regel „%s“" % rule.get("name", "Regel"))
                 if item.context().get(f) != before:
                     applied = True
             elif typ == "fill_from":
@@ -223,7 +231,8 @@ def apply_tag_rules(item: PlanItem, rule_list: list[dict]) -> None:
                     continue
                 new = _fill_value(item, f, val)
                 if new not in ("", 0, None) and not parse.is_placeholder(str(new)):
-                    _set_meta(item, f, new)
+                    _set_meta(item, f, new, "Regel „%s“, aus %s" % (
+                        rule.get("name", "Regel"), _FILL_LABEL.get(val, val)))
                     item.meta.inferred.add(f)
                     applied = True
             elif typ in ("replace", "regex_replace", "remove_text"):
@@ -240,13 +249,13 @@ def apply_tag_rules(item: PlanItem, rule_list: list[dict]) -> None:
                     except re.error:
                         new = cur
                 if new != cur:
-                    _set_meta(item, f, new)
+                    _set_meta(item, f, new, "Regel „%s“" % rule.get("name", "Regel"))
                     applied = True
             elif typ == "case":
                 cur = str(ctx.get(f, "") or "")
                 new = rules.change_case(cur, val or "title")
                 if cur and new != cur:
-                    _set_meta(item, f, new)
+                    _set_meta(item, f, new, "Regel „%s“" % rule.get("name", "Regel"))
                     applied = True
         if applied:
             item.rules.append(rule.get("name", "Regel"))
@@ -266,7 +275,7 @@ def apply_aliases(item: PlanItem, aliases: dict) -> None:
             continue
         low = {k.lower(): v for k, v in mapping.items()}
         if cur.lower() in low and low[cur.lower()] != cur:
-            _set_meta(item, f, low[cur.lower()])
+            _set_meta(item, f, low[cur.lower()], "Zählliste/Schreibweisen-Liste")
             item.rules.append("Schreibweisen-Liste")
 
 
@@ -274,7 +283,7 @@ def apply_overrides(item: PlanItem) -> None:
     for k, v in item.track.overrides.items():
         if k.startswith("_"):
             continue
-        _set_meta(item, k, v)
+        _set_meta(item, k, v, "von Hand")
         item.meta.edited.add(k)
         item.meta.inferred.discard(k)
     if item.track.overrides.get("_skip"):
@@ -428,11 +437,15 @@ def build_albums(items: list[PlanItem], settings: Settings) -> None:
             m.interpret = album_artist
             m.group = f"{album_artist} – {album_name}"
             m.album_size = len(members)
+            if m.meta.album != album_name:
+                m.meta.source.setdefault("album", "Albumname vereinheitlicht")
             m.meta.album = album_name
             if (not m.meta.albumartist or various) and "albumartist" not in m.meta.edited:
                 m.meta.albumartist = album_artist
+                m.meta.source.setdefault("albumartist", "vom Album übernommen")
             if not m.meta.year and year:
                 m.meta.year = year
+                m.meta.source.setdefault("year", "von anderen Titeln des Albums")
             m.meta.various = various
             m.multi_disc = multi_disc
 
@@ -555,6 +568,7 @@ def make_plan(tracks: list[Track], settings: Settings, target: str | Path,
                                                m.album))
                 if y:
                     m.year = y
+                    m.source["year"] = "MusicBrainz (online)"
                     it.rules.append("Jahr von MusicBrainz")
     for it in items:
         if it.track.tags.readable:
@@ -699,6 +713,7 @@ def unify_spellings(items: list[PlanItem]) -> None:
                 c = canon.get(parse.norm_key(v))
                 if c and c != v:
                     setattr(it.meta, f, c)
+                    it.meta.source.setdefault(f, "Schreibweise vereinheitlicht")
 
 
 def find_variants(items: list[PlanItem], f: str = "artist") -> list[tuple[str, Counter]]:
@@ -815,3 +830,37 @@ def duplicate_candidates(plan: Plan, cfg: dict) -> list[Track]:
             if any(abs(a.tags.duration - b.tags.duration) <= tol for j, b in enumerate(group) if j != i):
                 out.append(a)
     return out
+
+
+# ------------------------------------------------------------------ Herkunft der Änderungen
+
+ONLINE = "MusicBrainz (online)"
+BY_HAND = "von Hand"
+
+
+def change_source(it: PlanItem, f: str) -> str:
+    """Woher stammt der neue Wert eines Tag-Feldes?"""
+    m = it.meta
+    if f in m.edited:
+        return BY_HAND
+    if f in m.source:
+        return m.source[f]
+    if f in m.inferred:
+        return "aus Datei-/Ordnernamen"
+    if f == "compilation":
+        return "Sampler erkannt"
+    if f == "tracktotal":
+        return "bleibt erhalten"
+    if f in m.cleared:
+        return "geleert"
+    return "bereinigt (Leerzeichen, Schreibung)"
+
+
+def old_value(it: PlanItem, f: str):
+    return getattr(it.track.tags, f, "")
+
+
+def change_list(it: PlanItem) -> list[tuple[str, object, object, str]]:
+    """[(Feld, bisher in der Datei, neu, Herkunft)] – ohne Gesamtzahl der Titel."""
+    return [(f, old_value(it, f), v, change_source(it, f))
+            for f, v in it.tag_changes.items() if f != "tracktotal"]

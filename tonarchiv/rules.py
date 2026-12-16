@@ -41,6 +41,7 @@ PLACEMENT_FIELDS = {
 VIEW_FIELDS = {
     "status": "Status (Sicher/Prüfen/Unbekannt/Duplikat/Unverändert)",
     "changes": "Tag-Änderungen (ja/nein)",
+    "online": "Jahr aus dem Netz (ja/nein)",
     **PLACEMENT_FIELDS,
 }
 TAG_FIELDS = ["artist", "albumartist", "album", "title", "year", "track", "disc", "genre",
@@ -283,6 +284,7 @@ BUILTIN_VIEWS = [
     _view("Sicher", [("status", "eq", "Sicher")]),
     _view("Unverändert", [("status", "eq", "Unverändert")]),
     _view("Mit Tag-Änderungen", [("changes", "eq", "ja")]),
+    _view("Jahr aus dem Netz (MusicBrainz)", [("online", "eq", "ja")]),
     _view("Ohne Jahr", [("year", "missing", "")]),
     _view("Ohne Album", [("album", "missing", "")]),
     _view("Bitrate unter 128 kbit/s", [("bitrate", "lt", "128")]),
