@@ -7,14 +7,38 @@ from PySide6.QtCore import QAbstractTableModel, QModelIndex, QSortFilterProxyMod
 from PySide6.QtGui import QBrush, QColor
 
 from .. import rules
-from ..planner import (CHECK, DUPLICATE, KIND_LABEL, OK, STATUS_LABEL, UNCHANGED, UNKNOWN,
-                       Plan, PlanItem)
+from ..planner import (BY_HAND, CHECK, DUPLICATE, KIND_LABEL, OK, ONLINE, STATUS_LABEL, UNCHANGED,
+                       UNKNOWN, Plan, PlanItem, change_list, change_source, old_value)
 
 STATUS_COLOR = {OK: "#2e7d32", CHECK: "#e0a000", UNKNOWN: "#c62828",
                 DUPLICATE: "#7b7b7b", UNCHANGED: "#4a78b5"}
 FIELD_LABEL = {"title": "Titel", "artist": "Interpret", "albumartist": "Albuminterpret",
                "album": "Album", "year": "Jahr", "track": "Nr", "tracktotal": "Anzahl",
                "disc": "CD", "genre": "Genre", "compilation": "Sampler", "composer": "Komponist"}
+
+# Farben für geänderte Zellen
+CHANGE_COLOR = "#fff1b8"     # wird geändert
+ONLINE_COLOR = "#cfe3ff"     # aus dem Netz (MusicBrainz)
+HAND_COLOR = "#d4f0d4"       # von Hand korrigiert
+TAG_COLUMN = {3: "album", 4: "year", 5: "track", 6: "title", 7: "artist"}
+
+
+def _show(v) -> str:
+    return "(leer)" if v in ("", 0, None, False) else ("ja" if v is True else str(v))
+
+
+def change_color(src: str) -> str:
+    if src == ONLINE:
+        return ONLINE_COLOR
+    if src == BY_HAND:
+        return HAND_COLOR
+    return CHANGE_COLOR
+
+
+def describe_changes(it: PlanItem, sep: str = " · ") -> str:
+    return sep.join(f"{FIELD_LABEL.get(f, f)}: {_show(o)} → {_show(n)} ({src})"
+                    for f, o, n, src in change_list(it))
+
 
 # (Überschrift, Feld für Bearbeitung oder None)
 COLUMNS = [
@@ -28,7 +52,7 @@ COLUMNS = [
     ("Titelinterpret", "artist"),
     ("Neuer Pfad", None),
     ("Bisheriger Pfad", None),
-    ("Tag-Änderungen", None),
+    ("Tag-Änderungen (bisher → neu)", None),
     ("Hinweis", None),
     ("Art", None),
     ("Angewendete Regeln", None),
@@ -92,8 +116,7 @@ class PlanModel(QAbstractTableModel):
         if col == 9:
             return str(it.track.rel)
         if col == 10:
-            return ", ".join(f"{FIELD_LABEL.get(k, k)}: {v}" for k, v in it.tag_changes.items()
-                             if k != "tracktotal")
+            return describe_changes(it)
         if col == 11:
             return it.note
         if col == 12:
@@ -107,8 +130,17 @@ class PlanModel(QAbstractTableModel):
             return None
         it = self.item(index.row())
         col = index.column()
-        if role in (Qt.DisplayRole, Qt.EditRole, Qt.ToolTipRole):
+        if role == Qt.ToolTipRole:
+            return self._tooltip(it, col)
+        if role in (Qt.DisplayRole, Qt.EditRole):
             return self._text(it, col)
+        if role in (Qt.BackgroundRole, Qt.ForegroundRole) and col in TAG_COLUMN:
+            f = TAG_COLUMN[col]
+            if f in it.tag_changes:
+                if role == Qt.ForegroundRole:
+                    return QBrush(QColor("#000000"))
+                return QBrush(QColor(change_color(change_source(it, f))))
+
         if role == Qt.DecorationRole and col == 3 and self.covers is not None and it.meta.album:
             return self.covers.get(cover_key(it), it.track.src, 18)
         if role == Qt.ForegroundRole and col == 0:
@@ -120,6 +152,21 @@ class PlanModel(QAbstractTableModel):
                 return [UNKNOWN, CHECK, DUPLICATE, OK, UNCHANGED].index(it.status)
             return self._text(it, col).lower()
         return None
+
+    def _tooltip(self, it: PlanItem, col: int) -> str:
+        if col in TAG_COLUMN:
+            f = TAG_COLUMN[col]
+            if f in it.tag_changes:
+                return (f"{FIELD_LABEL.get(f, f)} wird geändert\n"
+                        f"Bisher in der Datei: {_show(old_value(it, f))}\n"
+                        f"Neu: {_show(it.tag_changes[f])}\n"
+                        f"Herkunft: {change_source(it, f)}")
+            return f"{self._text(it, col) or '(leer)'}\n(steht so in der Datei – keine Änderung)"
+        if col == 8:
+            return f"Neu: {self._text(it, 8)}\nBisher: {self._text(it, 9)}"
+        if col == 10:
+            return describe_changes(it, "\n") or "Keine Tag-Änderungen"
+        return self._text(it, col)
 
     def flags(self, index):
         f = super().flags(index)

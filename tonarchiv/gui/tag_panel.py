@@ -1,13 +1,15 @@
 """Seitenleiste: Tags der markierten Titel ansehen und gemeinsam bearbeiten."""
 from __future__ import annotations
 
+import html
+
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import (QFormLayout, QGroupBox, QHBoxLayout, QLabel, QLineEdit,
                                QPushButton, QScrollArea, QVBoxLayout, QWidget)
 
 from ..planner import KIND_LABEL, STATUS_LABEL, PlanItem
-from .models import FIELD_LABEL
+from .models import FIELD_LABEL, describe_changes
 
 MIXED = "<verschieden>"
 EDIT_FIELDS = [("category", "Kategorie"), ("artist", "Interpret"), ("albumartist", "Albuminterpret"),
@@ -121,8 +123,7 @@ class TagPanel(QWidget):
         t = it.track
         self.header.setText(f"<b>{t.src.name}</b>")
         mins, secs = divmod(int(t.tags.duration), 60)
-        changes = "<br>".join(f"{FIELD_LABEL.get(k, k)}: {v!s}" for k, v in it.tag_changes.items()
-                              if k != "tracktotal") or "keine"
+        changes = html.escape(describe_changes(it, "\n")).replace("\n", "<br>") or "keine"
         rules = "<br>".join(dict.fromkeys(it.rules)) or "keine"
         fp = "berechnet" if t.fingerprint else "–"
         self.details.setText(
